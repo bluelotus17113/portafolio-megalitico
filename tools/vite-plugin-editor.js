@@ -182,10 +182,15 @@ export function editorPlugin({
        * te dará una respuesta y no sabrás cuál.
        */
       server.middlewares.use('/__editor/candidaturas', async (req, res, next) => {
-        const { leer, escribir, aCSV } = await import('./candidaturas.mjs');
+        const { leer, escribir, aCSV, sincronizarCSV } = await import('./candidaturas.mjs');
         if (req.method === 'GET') {
           try {
-            return responder(res, 200, { ok: true, ...leer() });
+            const datos = leer();
+            // Abrir el panel deja el Excel al día: career-ops escribe en la
+            // tabla por su cuenta, y un derivado que sólo se refresca al
+            // guardar se queda viejo sin que nada lo diga.
+            sincronizarCSV(datos);
+            return responder(res, 200, { ok: true, ...datos });
           } catch (e) {
             return responder(res, 500, { ok: false, error: String(e.message ?? e) });
           }

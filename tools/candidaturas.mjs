@@ -120,11 +120,33 @@ export function aCSV({ filas }) {
   return '﻿' + lineas.join('\r\n') + '\r\n';
 }
 
+/**
+ * Deja el CSV igual que la tabla, y dice si estaba atrasado.
+ *
+ * El CSV se regeneraba SÓLO al guardar desde el panel, y career-ops escribe
+ * directamente en la tabla: a las doce candidaturas el Excel llevaba once y
+ * nada lo decía. Un fichero derivado que vive al lado de su fuente y puede
+ * discrepar de ella es una trampa — la misma contra la que montamos un único
+ * registro en vez de dos.
+ *
+ * Así que no se exporta cuando alguien se acuerda: se sincroniza cada vez que
+ * se mira. Lo que no puede pasar es que el fichero exista y mienta.
+ */
+export function sincronizarCSV(datos = leer(), ruta = 'carrera/candidaturas.csv') {
+  const nuevo = aCSV(datos);
+  const viejo = existsSync(ruta) ? readFileSync(ruta, 'utf8') : null;
+  if (viejo === nuevo) return { cambiado: false, filas: datos.filas.length };
+  writeFileSync(ruta, nuevo);
+  return { cambiado: true, filas: datos.filas.length };
+}
+
 // ── Línea de órdenes ───────────────────────────────────────────────────────
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const [orden, arg] = process.argv.slice(2);
   const datos = leer();
+  // Mirar el registro deja el Excel al día, pase lo que pase.
+  const csv = sincronizarCSV(datos);
   if (orden === 'listar') {
     if (!datos.filas.length) {
       console.log('\n  Todavía no hay ninguna candidatura apuntada.\n');
@@ -133,7 +155,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       for (const f of datos.filas) {
         console.log(`  #${f['#']}  ${f.Date}  ${f.Company} — ${f.Role}  [${f.Status}]`);
       }
-      console.log(`\n  ${datos.filas.length} en total.\n`);
+      console.log(`\n  ${datos.filas.length} en total.`);
+      console.log(
+        csv.cambiado
+          ? '  El Excel estaba atrasado y ya está al día.\n'
+          : '  El Excel está al día.\n'
+      );
     }
   } else if (orden === 'excel') {
     const salida = arg || 'carrera/candidaturas.csv';
