@@ -54,6 +54,8 @@ const SIN_CUERPO = [
   // accidente de sus dimensiones, no una decisión: dicho aquí, sigue siendo
   // suelo aunque mañana se parta en tramos.
   /^escalinata-isla/,
+  // El templo y su jardín declaran sus propias cajas en `userData.cuerpos`.
+  /^zen-/,
   // NINGÚN muro es colisionador, y no por descuido.
   //
   // Un murete flanquea un paso; lo que define por dónde se anda es el paso, no

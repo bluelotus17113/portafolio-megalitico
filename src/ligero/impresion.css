@@ -203,12 +203,19 @@
     page-break-inside: avoid;
   }
 
+  /* 2, no 3,5. Con cinco etapas «Habilidades» dejaba de caber en la primera
+     página, y lo que empujaba acababa siendo un proyecto solo en la tercera. */
   .cv__hito {
-    padding-bottom: 3.5mm;
+    padding-bottom: 2mm;
+  }
+
+  /* El margen del último párrafo se sumaba al relleno de la etapa. */
+  .cv__hito p:last-child {
+    margin-bottom: 0;
   }
 
   .cv__hito + .cv__hito {
-    padding-top: 3.5mm;
+    padding-top: 2mm;
     border-top: 0.4pt solid #dbe2e3;
   }
 

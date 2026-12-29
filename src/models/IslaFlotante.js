@@ -37,10 +37,15 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createBoulder, createSlab, createStone, rockMaterial, stoneMesh } from './StoneFactory.js';
 import { createTree, barkMaterial, leafMaterial } from './Tree.js';
-import { radialSprite } from '../utils/textures.js';
+import { runeStone } from './Carving.js';
+import { createTrilithon } from './Megaliths.js';
+import { acequia, cristales, espolones, fragmentos, hiedra, jardin, raices } from './IslaDetalles.js';
+import { glyphDecal } from '../vfx/Glyphs.js';
+import { RUNES } from '../utils/runes.js';
+import { radialSprite, turf } from '../utils/textures.js';
 import { applyToonShading, TOON_PRESETS } from '../vfx/toon.js';
 import { PALETTE, SEED } from '../config.js';
-import { makeRandom, SimplexNoise } from '../utils/noise.js';
+import { makeRandom, SimplexNoise, clamp, lerp, smoothstep } from '../utils/noise.js';
 
 /** Radio de la cubierta: lo que se pisa. */
 export const ISLA_RADIO = 16;
@@ -56,9 +61,6 @@ export const ISLA_QUILLA = 23;
 
 /** Radio libre alrededor de la fuente, para que quede sitio por donde rodearla. */
 export const FUENTE_RADIO = 3.4;
-
-/** Grosor de la loma de hierba antes de que empiece la roca. */
-const CANTO = 1.5;
 
 /**
  * Perfil de la quilla, de la cornisa a la punta.
@@ -104,17 +106,17 @@ const PERFIL = [
  * Con un solo borde se puede morder de verdad: entrantes, salientes y algún
  * lóbulo, sabiendo que la hierba acaba exactamente donde empieza la peña.
  */
-function radioBorde(ruido, th) {
+function radioBorde(ruido, th, radio) {
   const c = Math.cos(th);
   const s = Math.sin(th);
   const n = ruido.noise3(c * 1.55, 0, s * 1.55);
   const m = ruido.noise3(c * 3.9, 0, s * 3.9) * 0.42;
-  return ISLA_RADIO * (1 + (n + m) * 0.15);
+  return radio * (1 + (n + m) * 0.15);
 }
 
 /** Radio de la quilla —en fracción del radio de la isla— a una profundidad. */
-export function radioEnProfundidad(y) {
-  const k = Math.min(1, Math.max(0, -y / ISLA_QUILLA));
+export function radioEnProfundidad(y, quilla = ISLA_QUILLA) {
+  const k = Math.min(1, Math.max(0, -y / quilla));
   let a = [0, 1];
   for (const par of PERFIL) {
     if (par[0] >= k) {
@@ -126,90 +128,179 @@ export function radioEnProfundidad(y) {
   return 0;
 }
 
-const SEGMENTOS = 44;
+const SEGMENTOS = 112;
+const FILAS_ROCA = 46;
+
+/** Escalón con rampa corta: la roca se parte en paños, no ondula. */
+const escalon = (v, pasos) => {
+  const s = v * pasos;
+  const f = Math.floor(s);
+  return (f + smoothstep(0.32, 0.68, s - f)) / pasos;
+};
 
 /**
- * La cubierta y la quilla, como una sola malla cerrada.
+ * La forma de una isla, en un solo sitio. La usan las dos: la de la fuente y la
+ * del templo salen de la misma cantera con otra semilla.
  *
- * Se genera a mano y no con `LatheGeometry` porque cada anillo lleva ruido
- * propio en radio y en altura: torneada saldría una peonza perfecta, y lo que
- * se busca es una peña arrancada.
+ * Todo lo que se planta, cuelga o corre por la isla pregunta aquí. Antes cada
+ * pieza usaba el perfil NOMINAL —un círculo de radio 16— mientras que la malla
+ * llevaba su ruido: de ahí las raíces en el aire y los helechos enterrados.
+ *
+ * @param {number} seed
  */
-function cuerpoGeometry(seed) {
+export function formaIsla(seed, { radio = ISLA_RADIO, quilla = ISLA_QUILLA } = {}) {
   const ruido = new SimplexNoise(seed);
+  const borde = (th) => radioBorde(ruido, th, radio);
+
+  /**
+   * Radio de la peña en un rumbo y a una profundidad.
+   *
+   * Tres escalas, y las dos grandes van ESCALONADAS: contrafuertes que bajan,
+   * estratos que vuelan unos sobre otros, y el picado. Siempre es un radio por
+   * (rumbo, altura), así que ninguna cara puede mirar hacia dentro.
+   */
+  const roca = (th, y) => {
+    const c = Math.cos(th);
+    const s = Math.sin(th);
+    const k = clamp(-y / quilla, 0, 1);
+    const contrafuerte = escalon(ruido.noise3(c * 2.1, y * 0.045, s * 2.1), 2.2);
+    const grieta = Math.abs(ruido.noise3(c * 5.2, y * 0.07 + 20, s * 5.2));
+    // El estrato bucea: su cota cambia con el rumbo, o serían aros de barril.
+    const capa = y * 0.52 + ruido.noise3(c * 1.1, 4.2, s * 1.1) * 1.5;
+    const vuelo = 1 - smoothstep(0.1, 0.95, capa - Math.floor(capa));
+    const picado = ruido.noise3(c * 9, y * 0.9, s * 9);
+    const pliegue =
+      contrafuerte * (0.13 + k * 0.16) -
+      (1 - smoothstep(0, 0.16, grieta)) * 0.07 +
+      (0.45 - vuelo) * 0.1 +
+      picado * 0.025;
+    // Arriba manda el borde del prado; el relieve entra poco a poco.
+    return borde(th) * radioEnProfundidad(y, quilla) * (1 + pliegue * smoothstep(0.3, 2.2, -y));
+  };
+  return { ruido, borde, roca, radio, quilla };
+}
+
+/**
+ * La isla de la fuente: su forma, más lo que le es propio —cauce, sendas y
+ * dónde se puede plantar—.
+ *
+ * @param {number} seed
+ * @param {{x:number,z:number}} entrada
+ */
+export function terrenoIsla(seed, entrada) {
+  const forma = formaIsla(seed);
+  const { ruido, borde } = forma;
+  const rumboEntrada = Math.atan2(entrada.z, entrada.x);
+
+  // ── El cauce ────────────────────────────────────────────────────────────
+  // Sale de la fuente por el costado que da al mar, lejos de la llegada, y con
+  // una ese floja: recto se lee como una zanja.
+  const rumboCauce = rumboEntrada + 1.9;
+  const fin = borde(rumboCauce) + 0.75;
+  const puntos = [];
+  for (let i = 0; i <= 40; i++) {
+    const t = i / 40;
+    const r = 2.6 + (fin - 2.6) * t;
+    const lado = Math.sin(t * Math.PI * 2) * 0.85 * (1 - t * 0.4);
+    const c = Math.cos(rumboCauce);
+    const s = Math.sin(rumboCauce);
+    puntos.push(new THREE.Vector3(c * r - s * lado, 0.23 - 0.2 * smoothstep(0.25, 1, t), s * r + c * lado));
+  }
+  const cauce = { puntos, rumbo: rumboCauce };
+  const alCauce = (x, z) => {
+    let d = Infinity;
+    let y = 0;
+    for (const p of puntos) {
+      const q = Math.hypot(p.x - x, p.z - z);
+      if (q < d) { d = q; y = p.y; }
+    }
+    return { d, y };
+  };
+
+  /** Cota del prado, cauce excavado incluido. */
+  const altura = (x, z) => {
+    const r = Math.hypot(x, z);
+    const k = r / borde(Math.atan2(z, x));
+    const y = cotaCesped(k) + ruido.noise3(x * 0.2, 1.4, z * 0.2) * 0.16 * Math.max(0, 1 - k);
+    if (r < FUENTE_RADIO) return y;
+    const a = alCauce(x, z);
+    return lerp(a.y - 0.28, y, smoothstep(0.5, 1.05, a.d));
+  };
+
+  // ── Lo que está ocupado por piedra ──────────────────────────────────────
+  const dist = Math.hypot(entrada.x, entrada.z);
+  const ux = entrada.x / dist;
+  const uz = entrada.z / dist;
+  /**
+   * Distancia al eje de las sendas: la de llegada y, enfrente, la del puente.
+   * Son la misma recta —se entra por un lado de la fuente y se sale por el
+   * otro—, así que basta con no recortarla.
+   */
+  const aLaSenda = (x, z) => {
+    const t = x * ux + z * uz;
+    return Math.hypot(x - ux * t, z - uz * t);
+  };
+  /** El último tramo de la escalinata, que llega de través a la senda. */
+  const alDesembarco = (x, z) => {
+    const t = clamp((x - entrada.x) * 0.3 - (z - entrada.z) * 0.954, -0.4, 9);
+    return Math.hypot(x - entrada.x - 0.3 * t, z - entrada.z + 0.954 * t);
+  };
+  /** ¿Se puede plantar aquí? `aire` es el radio de lo que se planta. */
+  const libre = (x, z, aire = 0) =>
+    Math.hypot(x, z) > CORRO_FUERA + aire &&
+    aLaSenda(x, z) > 1.75 + aire &&
+    // Más ancho que la senda: la escalinata mide 4,6 m y esto es su mitad larga.
+    alDesembarco(x, z) > 2.7 + aire &&
+    alCauce(x, z).d > 0.95 + aire;
+
+  // Rumbos por los que se pasa o cae agua: ahí no puede flotar un pedrusco.
+  const evitar = [rumboEntrada, rumboEntrada + Math.PI, rumboCauce];
+  return { ...forma, altura, libre, cauce, alCauce, rumboEntrada, evitar, ux, uz, dist };
+}
+
+/** Hasta dónde llega el enlosado que rodea la fuente. */
+const CORRO_FUERA = 6.1;
+
+/**
+ * La peña, como una sola malla.
+ *
+ * Se genera a mano y no con `LatheGeometry` porque el radio sale de
+ * `terreno.roca`, que cambia con el rumbo: torneada saldría una peonza.
+ */
+export function cuerpoGeometry(terreno, seed) {
+  const { quilla } = terreno;
   const random = makeRandom(seed + 17);
   const pos = [];
   const idx = [];
-
-  // Radio y altura de un vértice del anillo `a` en el ángulo `th`.
-  const punto = (rBase, yBase, thCrudo, escalaRuido, fase = 0) => {
-    // Cada anillo entra girado: sin la fase, los estratos se alinean en
-    // columnas verticales y la peña se lee como torneada.
-    const th = thCrudo + fase;
-    const c = Math.cos(th);
-    const s = Math.sin(th);
-    // El ruido se muestrea en el CÍRCULO, no en el ángulo: muestreado en theta
-    // hay una costura donde 2π vuelve a 0 y se ve una grieta recta de arriba
-    // abajo de la isla.
-    const n = ruido.noise3(c * 1.55, yBase * 0.13, s * 1.55);
-    const m = ruido.noise3(c * 3.9, yBase * 0.31, s * 3.9) * 0.5;
-    const r = rBase * (1 + (n + m) * escalaRuido);
-    return [c * r, yBase + n * escalaRuido * 2.2, s * r];
-  };
-
-  const anillos = [];
-  // Anillo cero: el borde de la hierba, sin ruido vertical para que la cubierta
-  // apoye plana sobre él.
-  for (let i = 0; i < SEGMENTOS; i++) {
-    const th = (i / SEGMENTOS) * Math.PI * 2;
-    const r = radioBorde(ruido, th);
-    anillos.push([Math.cos(th) * r, 0, Math.sin(th) * r]);
-  }
-  let fase = 0;
-  for (const [prof, k] of PERFIL) {
-    if (k === 0) break;
-    const y = -prof * ISLA_QUILLA;
-    fase += 0.16 + (random() - 0.5) * 0.2;
+  for (let f = 0; f < FILAS_ROCA; f++) {
+    // Más filas arriba, que es donde están los estratos anchos y lo que se mira.
+    const y = -quilla * 0.985 * (f / (FILAS_ROCA - 1)) ** 1.25;
     for (let i = 0; i < SEGMENTOS; i++) {
-      const th = (i / SEGMENTOS) * Math.PI * 2;
-      // El ruido crece hacia la punta: arriba la peña está cortada por la
-      // hierba y abajo se deshace en lascas.
-      anillos.push(punto(radioBorde(ruido, th) * k, y, th, 0.11 + (1 - k) * 0.26, fase));
+      // Al tresbolillo: con las filas alineadas la malla se delata en columnas.
+      const th = ((i + (f % 2) * 0.5) / SEGMENTOS) * Math.PI * 2;
+      const r = terreno.roca(th, y);
+      pos.push(Math.cos(th) * r, y, Math.sin(th) * r);
     }
   }
-
-  for (const p of anillos) pos.push(p[0], p[1], p[2]);
-  const filas = anillos.length / SEGMENTOS;
-
-  // Costados
-  for (let f = 0; f + 1 < filas; f++) {
+  for (let f = 0; f + 1 < FILAS_ROCA; f++) {
     for (let i = 0; i < SEGMENTOS; i++) {
       const j = (i + 1) % SEGMENTOS;
       const a = f * SEGMENTOS + i;
       const b = f * SEGMENTOS + j;
       const c = (f + 1) * SEGMENTOS + i;
       const d = (f + 1) * SEGMENTOS + j;
-      // Cara HACIA FUERA.
-      //
-      // Iba al revés: los 924 triángulos de la quilla miraban al centro, así
-      // que con recorte por cara trasera lo que se veía desde fuera era la
-      // superficie INTERIOR del otro lado, iluminada por la luz que entra por
-      // arriba. De ahí que la peña se leyera como un cuenco oscuro y plano en
-      // vez de como una roca: no estábamos mirando la roca.
-      //
-      // Es el mismo fallo que tenía el césped, y no se me ocurrió mirar aquí.
-      idx.push(a, b, c, b, d, c);
+      // Cara HACIA FUERA. Del revés, con recorte por cara trasera, se ve el
+      // interior del otro lado y la peña parece un cuenco oscuro. La diagonal
+      // sigue al tresbolillo: siempre la corta de las dos.
+      if (f % 2) idx.push(a, b, d, a, d, c);
+      else idx.push(a, b, c, b, d, c);
     }
   }
-
   // La punta, cerrando el último anillo en un solo vértice.
   const punta = pos.length / 3;
-  pos.push((random() - 0.5) * 1.2, -ISLA_QUILLA, (random() - 0.5) * 1.2);
-  const ultimo = (filas - 1) * SEGMENTOS;
-  for (let i = 0; i < SEGMENTOS; i++) {
-    // El abanico de la punta, con el mismo sentido que los costados.
-    idx.push(ultimo + i, ultimo + ((i + 1) % SEGMENTOS), punta);
-  }
+  pos.push((random() - 0.5) * 0.2, -quilla, (random() - 0.5) * 0.2);
+  const ultimo = (FILAS_ROCA - 1) * SEGMENTOS;
+  for (let i = 0; i < SEGMENTOS; i++) idx.push(ultimo + i, ultimo + ((i + 1) % SEGMENTOS), punta);
 
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -219,84 +310,162 @@ function cuerpoGeometry(seed) {
 }
 
 /**
- * La loma de hierba: un disco levemente abombado sobre el anillo de la roca.
+ * La capa de tierra entre la hierba y la roca.
  *
- * Va en malla APARTE de la quilla porque lleva otro material, y el corte entre
- * las dos es justo la línea que se quiere ver: hierba arriba, peña abajo.
+ * Es la banda que faltaba: el prado pasaba a granito sin nada en medio, y
+ * ningún prado crece sobre granito pelado. El borde de abajo va roto a mordiscos.
  */
-function cespedGeometry(seed) {
-  // La MISMA semilla que la quilla: es lo que hace que los dos bordes sean
-  // el mismo borde y no dos parecidos.
-  const ruido = new SimplexNoise(seed);
+export function tierraMesh(terreno) {
   const pos = [];
   const idx = [];
-
-  const hondo = cotaCesped;
-  const ANILLOS = 13;
-
-  // El centro está HUNDIDO, no encumbrado: la fuente vive en una hondonada.
-  //
-  // Con la loma abombada la cubierta subía 0,34 m en el eje y el pilón quedaba
-  // por debajo del césped — se veía una esquirla de agua entre las briznas y
-  // nada más. Un manantial nace donde el terreno recoge, no en la cima.
-  pos.push(0, hondo(0), 0);
-  for (let a = 1; a <= ANILLOS; a++) {
-    const k = a / ANILLOS;
+  const col = [];
+  const clara = new THREE.Color(PALETTE.earth).multiplyScalar(0.62);
+  const honda = new THREE.Color(PALETTE.earth).multiplyScalar(0.3);
+  const c = new THREE.Color();
+  const FILAS = 7;
+  for (let f = 0; f <= FILAS; f++) {
+    const t = f / FILAS;
     for (let i = 0; i < SEGMENTOS; i++) {
       const th = (i / SEGMENTOS) * Math.PI * 2;
-      const c = Math.cos(th);
-      const s = Math.sin(th);
-      const r = radioBorde(ruido, th) * k;
-      // Se abomba hacia el centro y cae hasta 0 justo en el borde, que es donde
-      // la roca la recibe.
-      const y = hondo(k) + ruido.noise3(c * 3.1 * k, 1.4, s * 3.1 * k) * 0.16 * (1 - k);
-      pos.push(c * r, y, s * r);
+      const cx = Math.cos(th);
+      const cz = Math.sin(th);
+      const hondo = 1.05 + terreno.ruido.noise3(cx * 6, 8.8, cz * 6) * 0.5 + terreno.ruido.noise3(cx * 17, 2.2, cz * 17) * 0.28;
+      const y = -0.03 - hondo * t;
+      const bulto = terreno.ruido.noise3(cx * 13, t * 1.8, cz * 13) * 0.16 + terreno.ruido.noise3(cx * 30, t * 4, cz * 30) * 0.08;
+      // La última fila se mete en la peña: así no hay costura que ver.
+      const r = f === FILAS ? terreno.roca(th, y) - 0.4 : Math.max(terreno.roca(th, y), terreno.borde(th)) + 0.1 + bulto * Math.sin(t * Math.PI);
+      pos.push(cx * r, y, cz * r);
+      const veta = terreno.ruido.noise3(cx * 24, t * 5, cz * 24) * 0.3;
+      c.copy(clara).lerp(honda, clamp(t * 0.9 + bulto * 2 + veta, 0, 1));
+      col.push(c.r, c.g, c.b);
     }
   }
-
-  for (let i = 0; i < SEGMENTOS; i++) {
-    idx.push(0, 1 + ((i + 1) % SEGMENTOS), 1 + i);
-  }
-  for (let a = 1; a < ANILLOS; a++) {
+  for (let f = 0; f < FILAS; f++) {
     for (let i = 0; i < SEGMENTOS; i++) {
       const j = (i + 1) % SEGMENTOS;
-      const p = 1 + (a - 1) * SEGMENTOS;
-      const q = 1 + a * SEGMENTOS;
-      // Cara arriba. Con el bobinado contrario —que es el que salió primero—
-      // 528 de los 572 triángulos miraban al suelo, el césped se recortaba por
-      // cara trasera y desde arriba se veía el INTERIOR de la quilla: la isla
-      // parecía tener la cubierta de piedra beige.
-      idx.push(p + i, p + j, q + i, p + j, q + j, q + i);
+      const a = f * SEGMENTOS;
+      const b = a + SEGMENTOS;
+      idx.push(a + i, a + j, b + i, a + j, b + j, b + i);
     }
   }
-
-  // Color por vértice, en dos verdes.
-  //
-  // Con un verde plano la cubierta se leía como pizarra: el prado del mundo no
-  // es un color, son dos mezclados por ruido, y una isla de un solo tono no
-  // parece del mismo sitio.
-  const oscuro = new THREE.Color(PALETTE.grassDark);
-  const claro = new THREE.Color(PALETTE.grassLight);
-  const col = [];
-  const mezcla = new THREE.Color();
-  for (let i = 0; i < pos.length; i += 3) {
-    // Dos frecuencias, y sesgado al verde OSCURO. Con una sola octava y sesgo
-    // claro salía un verde plano de fieltro que no era de este mundo: el prado
-    // de la isla grande tiene manchas de los dos tonos, no un color medio.
-    const t =
-      0.16 +
-      ruido.noise3(pos[i] * 0.14, 3.7, pos[i + 2] * 0.14) * 0.34 +
-      ruido.noise3(pos[i] * 0.52, 9.1, pos[i + 2] * 0.52) * 0.18;
-    mezcla.copy(oscuro).lerp(claro, Math.min(1, Math.max(0, t)));
-    col.push(mezcla.r, mezcla.g, mezcla.b);
-  }
-
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   g.setIndex(idx);
   g.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, flatShading: true });
+  applyToonShading(mat, { ...TOON_PRESETS.terrain, key: 'isla-tierra' });
+  const m = new THREE.Mesh(g, mat);
+  m.name = 'isla-tierra';
+  m.castShadow = true;
+  m.receiveShadow = true;
+  return m;
+}
+
+/**
+ * La loma de hierba, con el cauce excavado y el canto vencido hacia fuera.
+ *
+ * Va en malla APARTE de la peña porque lleva otro material. El último anillo
+ * pasa el borde y cae a mechones: un prado cortado a ras parece serrado.
+ */
+export function cespedGeometry(terreno) {
+  const pos = [0, terreno.altura(0, 0.001), 0];
+  const idx = [];
+  const ANILLOS = 40;
+  for (let a = 1; a <= ANILLOS + 1; a++) {
+    const labio = a > ANILLOS;
+    for (let i = 0; i < SEGMENTOS; i++) {
+      const th = (i / SEGMENTOS) * Math.PI * 2;
+      const c = Math.cos(th);
+      const s = Math.sin(th);
+      if (labio) {
+        const cae = 0.3 + Math.abs(terreno.ruido.noise3(c * 21, 5.5, s * 21)) * 0.55;
+        const r = terreno.borde(th) + 0.3;
+        pos.push(c * r, -cae, s * r);
+        continue;
+      }
+      const r = terreno.borde(th) * (a / ANILLOS);
+      pos.push(c * r, terreno.altura(c * r, s * r), s * r);
+    }
+  }
+  for (let i = 0; i < SEGMENTOS; i++) idx.push(0, 1 + ((i + 1) % SEGMENTOS), 1 + i);
+  for (let a = 1; a <= ANILLOS; a++) {
+    for (let i = 0; i < SEGMENTOS; i++) {
+      const j = (i + 1) % SEGMENTOS;
+      const p = 1 + (a - 1) * SEGMENTOS;
+      const q = 1 + a * SEGMENTOS;
+      // Cara arriba: del revés se ve el interior de la peña.
+      idx.push(p + i, p + j, q + i, p + j, q + j, q + i);
+    }
+  }
+
+  // El verde lo pone la textura del prado del mundo; aquí sólo se matiza a
+  // manchas grandes. Y la UV va en metros partidos por la baldosa del terreno
+  // (700), así que la mata mide lo mismo aquí que cuarenta metros más abajo.
+  const col = [];
+  const uv = [];
+  for (let i = 0; i < pos.length; i += 3) {
+    const n = terreno.ruido.noise3(pos[i] * 0.14, 3.7, pos[i + 2] * 0.14);
+    const t = 0.95 + n * 0.16;
+    col.push(t * (1 + n * 0.05), t, t * 0.96);
+    uv.push(pos[i] / 700, pos[i + 2] / 700);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
   return g;
+}
+
+/**
+ * El césped, con el MISMO sombreado y la MISMA textura que el prado del mundo.
+ *
+ * Fue el único material que no pasaba por `applyToonShading`, y de noche la
+ * cubierta se quedaba de un verde de rotulador mientras el prado de abajo se
+ * apagaba: no era el tono, era que no se enteraba de qué hora es. `estacion:
+ * 'hierba'` lo mete además en la tabla de estaciones, y la sombra de nubes lo
+ * ata a la luz que barre el prado.
+ */
+export function cespedMaterial() {
+  const prado = turf({ seed: SEED + 4, repeat: 46 });
+  const mat = new THREE.MeshStandardMaterial({
+    map: prado.map,
+    normalMap: prado.normalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    vertexColors: true,
+    roughness: 0.95,
+  });
+  applyToonShading(mat, { ...TOON_PRESETS.terrain, cloudShadow: 0.42, key: 'isla-cesped', estacion: 'hierba' });
+  return mat;
+}
+
+/**
+ * El prado de la isla visto como campo de alturas, en coordenadas de MUNDO.
+ *
+ * Es lo que pide `createGrass`: con esto la isla lleva la MISMA hierba que el
+ * promontorio, no una parecida. Donde hay piedra o agua responde bajo el nivel
+ * del mar, que es como el sembrador entiende «aquí no».
+ */
+export function campoIsla(isla) {
+  const { terreno } = isla.userData;
+  isla.updateWorldMatrix(true, false);
+  const inversa = isla.matrixWorld.clone().invert();
+  const origen = new THREE.Vector3().setFromMatrixPosition(isla.matrixWorld);
+  const p = new THREE.Vector3();
+  const normal = new THREE.Vector3(0, 1, 0);
+  return {
+    centro: { x: origen.x, z: origen.z },
+    height(x, z) {
+      p.set(x, origen.y, z).applyMatrix4(inversa);
+      if (Math.hypot(p.x, p.z) > terreno.borde(Math.atan2(p.z, p.x)) * 0.985) return -1;
+      if (!terreno.libre(p.x, p.z)) return -1;
+      return origen.y + terreno.altura(p.x, p.z);
+    },
+    normal: () => normal,
+    rockiness: () => 0,
+  };
 }
 
 /**
@@ -317,33 +486,69 @@ export function cotaCesped(k) {
  * es agua que sigue manando, siempre la misma y nunca la misma. Por eso está en
  * el centro y por eso no se le pone tapa.
  */
-function fuenteGrupo(seed) {
+function fuenteGrupo(terreno, seed) {
   const g = new THREE.Group();
   g.name = 'fuente';
   const random = makeRandom(seed + 404);
 
-  // Brocal: sillares en corona, no un cilindro. Un cilindro liso al lado de
-  // esta cantería se lee como de otro juego.
+  const rumboCauce = terreno.cauce.rumbo;
+  const lejosDelCauce = (th) => Math.abs(Math.atan2(Math.sin(th - rumboCauce), Math.cos(th - rumboCauce)));
+
+  // Brocal en dos hiladas: sillares a tope y albardilla volada, a matajunta.
+  //
+  // Los sillares iban con el largo hacia el CENTRO, no siguiendo la corona, y
+  // por eso parecían trece piedras puestas alrededor de un charco. Se abre un
+  // solo hueco: por donde sale el agua.
   const sillares = [];
-  const N = 13;
+  const N = 18;
+  const cuerda = (2 * Math.PI * FUENTE_RADIO) / N;
   for (let i = 0; i < N; i++) {
-    const th = (i / N) * Math.PI * 2;
-    const piedra = createStone({
-      width: 1.35,
-      height: 0.86 + random() * 0.16,
-      depth: 0.72,
-      seed: SEED + 6100 + i,
-      erosion: 0.1,
-    });
-    piedra.rotateY(-th);
-    piedra.translate(Math.cos(th) * FUENTE_RADIO, 0, Math.sin(th) * FUENTE_RADIO);
-    sillares.push(piedra);
+    const th = rumboCauce + ((i + 0.5) / N) * Math.PI * 2;
+    const poner = (geo, a, r, y) => {
+      geo.rotateY(Math.PI / 2 - a);
+      geo.translate(Math.cos(a) * r, y, Math.sin(a) * r);
+      sillares.push(geo);
+    };
+    if (lejosDelCauce(th) > 0.2) {
+      poner(
+        createStone({ width: cuerda * 0.97, height: 0.86 + random() * 0.06, depth: 0.74, seed: SEED + 6100 + i, detail: 4, erosion: 0.06, roundness: 0.2, taper: 0.02 }),
+        th, FUENTE_RADIO, -0.32
+      );
+    }
+    const th2 = rumboCauce + (i / N) * Math.PI * 2;
+    if (lejosDelCauce(th2) > 0.3) {
+      poner(
+        createSlab({ width: cuerda * 1.02, height: 0.23, depth: 1.02, seed: SEED + 6150 + i, detail: 4, erosion: 0.09 }),
+        th2, FUENTE_RADIO + 0.03, 0.5 + random() * 0.03
+      );
+    }
   }
   const brocal = stoneMesh(mergeGeometries(sillares, false), { name: 'fuente-brocal' });
-  brocal.castShadow = true;
-  brocal.receiveShadow = true;
   g.add(brocal);
   for (const s of sillares) s.dispose();
+
+  // El corro: dos vueltas de losa a ras de hierba, como los estrados de abajo.
+  const losas = [];
+  for (const [r, ancho, n] of [[4.45, 1.0, 19], [5.55, 1.05, 24]]) {
+    for (let i = 0; i < n; i++) {
+      const th = ((i + random() * 0.12) / n) * Math.PI * 2;
+      const x = Math.cos(th) * r;
+      const z = Math.sin(th) * r;
+      if (terreno.alCauce(x, z).d < 1.15) continue;
+      const losa = createSlab({
+        width: ((2 * Math.PI * r) / n) * (0.88 + random() * 0.07),
+        height: 0.3,
+        depth: ancho * (0.92 + random() * 0.08),
+        seed: SEED + 6300 + losas.length,
+        erosion: 0.05,
+      });
+      losa.rotateY(Math.PI / 2 - th);
+      losa.translate(x, terreno.altura(x, z) - 0.2 + random() * 0.05, z);
+      losas.push(losa);
+    }
+  }
+  g.add(stoneMesh(mergeGeometries(losas, false), { name: 'fuente-corro' }));
+  for (const l of losas) l.dispose();
 
   // Suelo del pilón, un poco hundido: el agua tiene que tener fondo.
   const fondo = new THREE.Mesh(
@@ -355,14 +560,38 @@ function fuenteGrupo(seed) {
   fondo.name = 'fuente-fondo';
   g.add(fondo);
 
-  // El menhir del eje, del que mana.
+  // El menhir del eje, del que mana, sobre un pedestal de cantos.
+  const ALTO = 3.9;
   const menhir = stoneMesh(
-    createStone({ width: 1.15, height: 3.1, depth: 1.0, seed: SEED + 6200, erosion: 0.13, taper: 0.34 }),
+    createStone({ width: 1.3, height: ALTO, depth: 1.15, seed: SEED + 6200, detail: 4, erosion: 0.11, taper: 0.3, roundness: 0.24 }),
     { name: 'fuente-menhir' }
   );
   menhir.position.y = -0.45;
-  menhir.castShadow = true;
   g.add(menhir);
+  const pie = [];
+  for (let i = 0; i < 8; i++) {
+    const th = (i / 8) * Math.PI * 2 + random() * 0.4;
+    const r = 0.85 + random() * 0.2;
+    const canto = createBoulder({ radius: 0.34 + random() * 0.2, seed: SEED + 6220 + i, detail: 2 });
+    canto.rotateY(random() * 6);
+    canto.translate(Math.cos(th) * r, -0.2 - random() * 0.12, Math.sin(th) * r);
+    pie.push(canto);
+  }
+  g.add(stoneMesh(mergeGeometries(pie, false), { name: 'fuente-pie', dark: true }));
+  for (const c of pie) c.dispose();
+
+  // Una runa por cara: agua, viaje, cosecha y protección.
+  g.userData.runas = ['laguz', 'raidho', 'jera', 'algiz'].map((nombre, i) => {
+    const runa = glyphDecal(RUNES[nombre] ?? RUNES.dagaz, {
+      size: 0.95, color: PALETTE.arcane, intensity: 0.7, pulse: 0.3, speed: 0.6, lineWidth: 0.045, glow: 0.06,
+    });
+    const a = (i / 4) * Math.PI * 2;
+    const fondo = i % 2 ? 0.66 : 0.6;
+    runa.position.set(Math.sin(a) * fondo, 1.75, Math.cos(a) * fondo);
+    runa.rotation.y = a;
+    g.add(runa);
+    return runa;
+  });
 
   return g;
 }
@@ -537,8 +766,7 @@ const AGUA_FRAGMENT = `
   }
 `;
 
-function aguaMesh() {
-  const RADIO = FUENTE_RADIO - 0.62;
+export function aguaMesh(RADIO = FUENTE_RADIO - 0.62) {
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
@@ -575,7 +803,7 @@ function aguaMesh() {
  * Se instancian por especie —dos llamadas de dibujo cada una— y no se plantan
  * sueltos, que siete árboles sueltos son catorce llamadas por lo mismo.
  */
-function arbolado(seed, entrada) {
+function arbolado(terreno, seed) {
   const g = new THREE.Group();
   g.name = 'isla-arbolado';
   const random = makeRandom(seed + 777);
@@ -583,7 +811,7 @@ function arbolado(seed, entrada) {
   // Rumbo por el que llega la escalinata: por ahí no se planta nada. Un
   // carballo en la boca de la escalera tapa la llegada y, peor, tapa la fuente
   // justo desde donde se la ve por primera vez.
-  const rumboEntrada = Math.atan2(entrada.z, entrada.x);
+  const { rumboEntrada } = terreno;
 
   const lotes = new Map();
   const PLANTAS = [
@@ -621,8 +849,9 @@ function arbolado(seed, entrada) {
       const x = Math.cos(th) * r;
       const z = Math.sin(th) * r;
       sector += ZANCADA;
+      if (!terreno.libre(x, z, especie === 'carballo' ? 1.5 : 0.3)) continue;
       if (puestos.some((p) => Math.hypot(p.x - x, p.z - z) < 3.4)) continue;
-      puestos.push({ x, z, y: cotaCesped(k), giro: random() * Math.PI * 2, escala: 0.42 + random() * 0.2 });
+      puestos.push({ x, z, y: terreno.altura(x, z) - 0.05, giro: random() * Math.PI * 2, escala: 0.42 + random() * 0.2 });
     }
     if (puestos.length) lotes.set(especie, puestos);
   }
@@ -653,82 +882,61 @@ function arbolado(seed, entrada) {
 }
 
 /**
- * Tres menhires inclinados en el borde.
+ * Tres piedras runadas, el trilito de la llegada y el menhir caído.
  *
  * La isla es el final del Camino del Viajero y todo el camino está jalonado de
- * piedra hincada: sin ninguna arriba, el remate no pertenece a la serie. Van
- * inclinados y no a plomo porque llevan ahí más tiempo que la escalinata.
+ * piedra hincada: sin ninguna arriba, el remate no pertenece a la serie. Las
+ * runadas miran a la fuente y ceden un poco, que llevan ahí más tiempo que la
+ * escalinata. El caído es lo único que cuenta que aquí ha pasado tiempo: los de
+ * pie son un lugar, el tumbado es una historia.
  */
-function menhires(seed) {
+function piedras(terreno, seed) {
+  const g = new THREE.Group();
+  g.name = 'isla-piedras';
   const random = makeRandom(seed + 313);
-  const geos = [];
-  for (let i = 0; i < 3; i++) {
-    const th = (i / 3) * Math.PI * 2 + 0.6;
-    const k = 0.74;
-    const piedra = createStone({
-      width: 1.1 + random() * 0.4,
-      height: 3.4 + random() * 1.6,
-      depth: 0.9,
-      seed: SEED + 6400 + i,
-      erosion: 0.15,
-      lean: (random() - 0.5) * 0.24,
+  const { rumboEntrada, ux, uz } = terreno;
+  const glifos = [];
+
+  [[0.95, 'espirales'], [2.5, 'triskel'], [4.6, 'espirales']].forEach(([giro, motif], i) => {
+    const th = rumboEntrada + giro;
+    const r = ISLA_RADIO * 0.72;
+    const x = Math.cos(th) * r;
+    const z = Math.sin(th) * r;
+    const piedra = runeStone({
+      width: 1.75, height: 4.0 + random() * 1.3, depth: 1.05, motif, seed: SEED + 6400 + i * 7, glow: 0.5,
     });
-    piedra.rotateY(random() * Math.PI);
-    piedra.translate(Math.cos(th) * ISLA_RADIO * k, cotaCesped(k) - 0.3, Math.sin(th) * ISLA_RADIO * k);
-    geos.push(piedra);
-  }
-  const m = stoneMesh(mergeGeometries(geos, false), { name: 'isla-menhires' });
-  m.castShadow = true;
-  for (const g of geos) g.dispose();
-  return m;
-}
+    piedra.position.set(x, terreno.altura(x, z) - 0.3, z);
+    piedra.rotation.set(0, Math.atan2(-x, -z), (random() - 0.5) * 0.12);
+    if (piedra.userData.glyph) glifos.push(piedra.userData.glyph);
+    g.add(piedra);
+  });
 
-/**
- * Las raíces que cuelgan de la cornisa.
- *
- * Es el detalle que más dice, y cuesta poco: una peña con el corte limpio
- * parece serrada, y una de la que cuelgan raíces parece ARRANCADA. Dice, sin
- * escribirlo, que esto estuvo pegado a algo.
- *
- * Cuelgan de la cornisa y no del canto de la hierba: la cornisa es lo que vuela,
- * y una raíz que sale por debajo del prado se lee como un pelo.
- */
-function raices(seed) {
-  const random = makeRandom(seed + 909);
-  const geos = [];
-  const CUANTAS = 26;
-  for (let i = 0; i < CUANTAS; i++) {
-    const th = (i / CUANTAS) * Math.PI * 2 + random() * 0.22;
-    const hasta = ISLA_QUILLA * (0.2 + random() * 0.45);
-    const grueso = 0.045 + random() * 0.07;
-    // La raíz SIGUE LA PEÑA, no cuelga en el aire.
-    //
-    // La primera versión las bajaba rectas desde la cornisa, con un grosor de
-    // veinte centímetros y saliéndose de la silueta: parecían andamios
-    // apuntalando la isla desde abajo, que es exactamente lo contrario de lo
-    // que tienen que decir. Una raíz se agarra a la roca; un puntal la sujeta.
-    const puntos = [];
-    const TRAMOS = 7;
-    for (let t = 0; t <= TRAMOS; t++) {
-      const u = t / TRAMOS;
-      const y = -1.2 - hasta * u;
-      // Pegada a la superficie, un pelo por fuera para que no se hunda en ella.
-      const r = ISLA_RADIO * radioEnProfundidad(y) * 1.015;
-      const giro = th + Math.sin(u * 3.1 + i) * 0.05;
-      puntos.push(new THREE.Vector3(Math.cos(giro) * r, y, Math.sin(giro) * r));
-    }
-    // La punta se despega y cede hacia dentro: es lo único que cuelga libre.
-    const ult = puntos[puntos.length - 1];
-    puntos.push(new THREE.Vector3(ult.x * 0.9, ult.y - 1.1 - random() * 1.8, ult.z * 0.9));
+  // La puerta. Se pasa por debajo: es el umbral entre el camino y el sitio.
+  const R = 8.7;
+  const puerta = createTrilithon({
+    height: 4.7, gap: 3.7, postWidth: 1.15, postDepth: 1.0, lintelOverhang: 0.55, lintelHeight: 0.85, seed: 77,
+  });
+  puerta.position.set(ux * R, terreno.altura(ux * R, uz * R) - 0.3, uz * R);
+  puerta.rotation.y = Math.atan2(ux, uz);
+  g.add(puerta);
 
-    const curva = new THREE.CatmullRomCurve3(puntos);
-    geos.push(new THREE.TubeGeometry(curva, 12, grueso, 4, false));
-  }
-  const m = new THREE.Mesh(mergeGeometries(geos, false), barkMaterial());
-  m.name = 'isla-raices';
-  m.castShadow = false;
-  for (const g of geos) g.dispose();
-  return m;
+  const caido = stoneMesh(
+    (() => {
+      const geo = createStone({ width: 1.2, height: 4.4, depth: 1.0, seed: SEED + 6900, erosion: 0.18 });
+      geo.rotateZ(Math.PI / 2 + 0.06);
+      geo.rotateY(1.1);
+      return geo;
+    })(),
+    { name: 'isla-menhir-caido' }
+  );
+  const th = rumboEntrada + 3.85;
+  const cx = Math.cos(th) * ISLA_RADIO * 0.6;
+  const cz = Math.sin(th) * ISLA_RADIO * 0.6;
+  caido.position.set(cx, terreno.altura(cx, cz) + 0.2, cz);
+  g.add(caido);
+
+  g.userData.glifos = glifos;
+  return g;
 }
 
 /**
@@ -756,7 +964,7 @@ function raices(seed) {
  * y las de arriba del de luz: eso solo ya dibuja un cúmulo iluminado desde
  * arriba, que es de donde viene el sol.
  */
-function nube(seed) {
+export function nube(seed, { radio = ISLA_RADIO, quilla = ISLA_QUILLA, motas = 46 } = {}) {
   const g = new THREE.Group();
   g.name = 'isla-nube';
   const random = makeRandom(seed + 55);
@@ -764,16 +972,15 @@ function nube(seed) {
   const oscuro = new THREE.Color(PALETTE.cloudShade);
   const claro = new THREE.Color(PALETTE.cloudLight);
 
-  const MOTAS = 46;
   // Arrimada a la punta de la quilla. Colgada a una quilla entera por debajo no
   // se veía desde el prado, que es desde donde hace su trabajo: dar escala.
-  const TECHO = -ISLA_QUILLA * 0.66;
+  const TECHO = -quilla * 0.66;
   const HONDO = 13;
-  for (let i = 0; i < MOTAS; i++) {
+  for (let i = 0; i < motas; i++) {
     const th = random() * Math.PI * 2;
     // Repartidas en un disco achatado más ancho que la isla: una nube que cabe
     // dentro de la silueta de la peña no se ve desde ningún sitio útil.
-    const r = Math.sqrt(random()) * ISLA_RADIO * 1.65;
+    const r = Math.sqrt(random()) * radio * 1.65;
     const alto = random();
     const y = TECHO - alto * HONDO;
     const tam = 7 + random() * 11;
@@ -803,20 +1010,21 @@ function nube(seed) {
  * salpican el prado de la isla grande dicen que esto es terreno y no una
  * superficie.
  */
-function cantos(seed) {
+function cantos(terreno, seed) {
   const random = makeRandom(seed + 1201);
   const geos = [];
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < 90 && geos.length < 26; i++) {
     const th = random() * Math.PI * 2;
-    const k = 0.25 + random() * 0.62;
-    const g = createBoulder({ radius: 0.34 + random() * 0.75, seed: SEED + 6600 + i, detail: 1 });
-    g.scale(1, 0.55 + random() * 0.4, 1);
+    const r = terreno.borde(th) * (0.4 + random() * 0.56);
+    const x = Math.cos(th) * r;
+    const z = Math.sin(th) * r;
+    const radio = 0.2 + random() ** 2 * 0.75;
+    if (!terreno.libre(x, z, radio)) continue;
+    const g = createBoulder({ radius: radio, seed: SEED + 6600 + i, detail: 2 });
+    g.scale(1, 0.6 + random() * 0.4, 1);
     g.rotateY(random() * Math.PI * 2);
-    g.translate(
-      Math.cos(th) * ISLA_RADIO * k,
-      cotaCesped(k) - 0.18 - random() * 0.2,
-      Math.sin(th) * ISLA_RADIO * k
-    );
+    // Medio enterrados: posados encima parecen caídos de un camión.
+    g.translate(x, terreno.altura(x, z) - radio * 0.4, z);
     geos.push(g);
   }
   const m = stoneMesh(mergeGeometries(geos, false), { name: 'isla-cantos', dark: true });
@@ -838,33 +1046,36 @@ function cantos(seed) {
  * aquel se reparte por sectores para que se vea equilibrado, y ésta se
  * amontona donde puede, que es como crece el brezo.
  */
-function matorral(seed, entrada) {
+function matorral(terreno, seed) {
   const g = new THREE.Group();
   g.name = 'isla-matorral';
   const random = makeRandom(seed + 2024);
-  const rumboEntrada = Math.atan2(entrada.z, entrada.x);
+  const { rumboEntrada } = terreno;
 
-  for (const [especie, cuantos, escMin, escMax] of [
-    ['brezo', 34, 0.3, 0.6],
-    ['helecho', 22, 0.22, 0.4],
+  // Los del CANTO van vencidos hacia fuera: asoman por encima del borde y
+  // rompen la línea del prado contra el cielo, que era un corte de tijera.
+  for (const [especie, cuantos, escMin, escMax, canto] of [
+    ['brezo', 40, 0.3, 0.62, false],
+    ['helecho', 30, 0.26, 0.5, false],
+    ['helecho', 34, 0.35, 0.65, true],
+    ['brezo', 26, 0.4, 0.7, true],
   ]) {
     const puestos = [];
     for (let i = 0; i < cuantos * 3 && puestos.length < cuantos; i++) {
       const th = random() * Math.PI * 2;
-      const k = 0.14 + Math.sqrt(random()) * 0.78;
-      // Ni dentro del pilón ni en la senda de llegada: por ahí se anda.
-      if (k * ISLA_RADIO < FUENTE_RADIO + 1.4) continue;
-      let d = th - rumboEntrada;
-      while (d > Math.PI) d -= Math.PI * 2;
-      while (d < -Math.PI) d += Math.PI * 2;
+      const r = terreno.borde(th) * (canto ? 0.955 + random() * 0.04 : 0.3 + Math.sqrt(random()) * 0.64);
+      const x = Math.cos(th) * r;
+      const z = Math.sin(th) * r;
+      if (!terreno.libre(x, z, 0.25)) continue;
+      const d = Math.atan2(Math.sin(th - rumboEntrada), Math.cos(th - rumboEntrada));
       if (Math.abs(d) < 0.28) continue;
-      puestos.push({
-        x: Math.cos(th) * ISLA_RADIO * k,
-        z: Math.sin(th) * ISLA_RADIO * k,
-        y: cotaCesped(k),
-        giro: random() * Math.PI * 2,
-        escala: escMin + random() * (escMax - escMin),
-      });
+      const giro = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), random() * Math.PI * 2);
+      if (canto) {
+        // Vencer hacia fuera es girar alrededor de la tangente al borde.
+        const tangente = new THREE.Vector3(Math.sin(th), 0, -Math.cos(th));
+        giro.premultiply(new THREE.Quaternion().setFromAxisAngle(tangente, 0.45 + random() * 0.5));
+      }
+      puestos.push({ x, z, y: terreno.altura(x, z) - 0.04, giro, escala: escMin + random() * (escMax - escMin) });
     }
     if (!puestos.length) continue;
     const planta = createTree({ species: especie, seed: seed + especie.length * 17 });
@@ -874,12 +1085,12 @@ function matorral(seed, entrada) {
       [planta.canopy, leafMaterial(especie), 'mata'],
     ]) {
       const inst = new THREE.InstancedMesh(geo, mat, puestos.length);
-      inst.name = `isla-${especie}-${sufijo}`;
+      inst.name = `isla-${especie}-${canto ? 'canto-' : ''}${sufijo}`;
       inst.castShadow = true;
       puestos.forEach((p, i) => {
         m4.compose(
           new THREE.Vector3(p.x, p.y, p.z),
-          new THREE.Quaternion().setFromEuler(new THREE.Euler(0, p.giro, 0)),
+          p.giro,
           new THREE.Vector3(p.escala, p.escala, p.escala)
         );
         inst.setMatrixAt(i, m4);
@@ -892,71 +1103,50 @@ function matorral(seed, entrada) {
 }
 
 /**
- * La senda de losas de la llegada al manantial, y el menhir caído.
+ * La senda de losas, del último peldaño al corro de la fuente.
  *
- * La senda hace un trabajo que no es decorativo: dice POR DÓNDE. Quien llega
- * arriba se encuentra un prado redondo con árboles y no hay nada que le diga
- * que el sitio al que ha subido está en el centro; con una línea de losas
- * hundidas en la hierba, no hace falta decírselo.
- *
- * Y el menhir caído es lo único de la isla que cuenta que aquí ha pasado
- * tiempo. Tres de pie y uno tumbado: los tres de pie son un lugar, el tumbado
- * es una historia.
+ * Hace un trabajo que no es decorativo: dice POR DÓNDE. Va en hiladas de dos o
+ * tres piezas con junta, no en fila india: nueve losas en zigzag que se tocaban
+ * se leían desde arriba como una oruga.
  */
-function senda(seed, entrada) {
+function senda(terreno, seed) {
   const random = makeRandom(seed + 3131);
   const geos = [];
-
-  const dist = Math.hypot(entrada.x, entrada.z);
-  const ux = entrada.x / dist;
-  const uz = entrada.z / dist;
-  const LOSAS = 9;
-  for (let i = 0; i < LOSAS; i++) {
-    const t = i / (LOSAS - 1);
-    const r = dist * (1 - t) + (FUENTE_RADIO + 1.1) * t;
-    // Zigzag suave: una hilera recta de losas se lee como una regla.
-    const lado = (random() - 0.5) * 1.5;
-    const x = ux * r - uz * lado;
-    const z = uz * r + ux * lado;
-    const k = Math.hypot(x, z) / ISLA_RADIO;
-    const losa = createSlab({
-      width: 1.25 + random() * 0.5,
-      height: 0.26,
-      depth: 1.05 + random() * 0.4,
-      seed: SEED + 6800 + i,
-      erosion: 0.12,
-    });
-    losa.rotateY(random() * Math.PI);
-    // Hundidas: una losa apoyada encima de la hierba parece caída de un camión.
-    losa.translate(x, cotaCesped(k) - 0.17, z);
-    geos.push(losa);
+  const ANCHO = 2.9;
+  // Dos tramos en la misma recta: el que llega y, pasada la fuente, el que va
+  // al puente del templo.
+  const { rumboEntrada, dist } = terreno;
+  const alPuente = rumboEntrada + Math.PI;
+  for (const [ux, uz, hasta] of [
+    [terreno.ux, terreno.uz, dist + 0.6],
+    [-terreno.ux, -terreno.uz, terreno.borde(alPuente) - 2.6],
+  ]) for (let r = CORRO_FUERA + 0.45; r < hasta; ) {
+    const fondo = 0.85 + random() * 0.35;
+    const piezas = random() < 0.5 ? 2 : 3;
+    // Reparto desigual del ancho, para que las juntas no se alineen.
+    const pesos = Array.from({ length: piezas }, () => 0.75 + random() * 0.6);
+    const suma = pesos.reduce((a, b) => a + b, 0);
+    let lado = -ANCHO / 2 + (random() - 0.5) * 0.25;
+    for (const p of pesos) {
+      const ancho = (p / suma) * ANCHO;
+      const o = lado + ancho / 2;
+      lado += ancho;
+      const x = ux * (r + fondo / 2) - uz * o;
+      const z = uz * (r + fondo / 2) + ux * o;
+      const losa = createSlab({
+        width: ancho - 0.13, height: 0.3, depth: fondo - 0.12, seed: SEED + 6800 + geos.length, erosion: 0.07,
+      });
+      losa.rotateY(Math.atan2(ux, uz) + (random() - 0.5) * 0.08);
+      // Hundidas: una losa apoyada encima de la hierba parece caída de un camión.
+      losa.translate(x, terreno.altura(x, z) - 0.19 + random() * 0.05, z);
+      geos.push(losa);
+    }
+    r += fondo;
   }
-
-  // El caído, tumbado y medio comido por el prado.
-  const caido = createStone({
-    width: 1.2,
-    height: 4.6,
-    depth: 1.0,
-    seed: SEED + 6900,
-    erosion: 0.2,
-  });
-  caido.rotateZ(Math.PI / 2 + 0.06);
-  caido.rotateY(1.1);
-  {
-    const k = 0.62;
-    const th = rumbo(entrada) + 2.3;
-    caido.translate(Math.cos(th) * ISLA_RADIO * k, cotaCesped(k) - 0.25, Math.sin(th) * ISLA_RADIO * k);
-  }
-  geos.push(caido);
-
   const m = stoneMesh(mergeGeometries(geos, false), { name: 'isla-senda' });
-  m.castShadow = true;
-  m.receiveShadow = true;
   for (const g of geos) g.dispose();
   return m;
 }
-
-const rumbo = (p) => Math.atan2(p.z, p.x);
 
 /**
  * Monta la isla entera.
@@ -973,46 +1163,37 @@ export function createIslaFlotante({ base = 0, entrada = { x: 0, z: -11 }, seed 
   isla.name = 'isla-flotante';
   isla.position.y = base;
 
-  const quilla = stoneMesh(cuerpoGeometry(seed), { name: 'isla-quilla' });
-  quilla.castShadow = true;
-  quilla.receiveShadow = true;
-  isla.add(quilla);
+  const terreno = terrenoIsla(seed, entrada);
+  isla.userData.terreno = terreno;
 
-  // El césped, con el MISMO sombreado que el prado del mundo.
-  //
-  // Era el único material de la isla que no pasaba por `applyToonShading`, y
-  // ahí estaba el desajuste de color: la piedra, la corteza y la hoja lo llevan
-  // desde sus fábricas, así que viraban con la hora y con la estación; la
-  // cubierta no, y de noche se quedaba de un verde de rotulador mientras el
-  // prado de abajo se apagaba. No era el tono elegido: era que este trozo de
-  // mundo no se estaba enterando de qué hora es.
-  //
-  // `estacion: 'hierba'` lo mete además en la tabla de estaciones, y la sombra
-  // de nubes lo ata a la misma luz que barre el prado.
-  const cespedMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.95,
-    flatShading: true,
-  });
-  applyToonShading(cespedMat, {
-    ...TOON_PRESETS.terrain,
-    cloudShadow: 0.42,
-    key: 'isla-cesped',
-    estacion: 'hierba',
-  });
-  const cesped = new THREE.Mesh(cespedGeometry(seed), cespedMat);
+  isla.add(stoneMesh(cuerpoGeometry(terreno, seed), { name: 'isla-quilla' }));
+  isla.add(tierraMesh(terreno));
+
+  const cespedMat = cespedMaterial();
+  const cesped = new THREE.Mesh(cespedGeometry(terreno), cespedMat);
   cesped.name = 'isla-cesped';
   cesped.receiveShadow = true;
   isla.add(cesped);
 
   isla.add(nube(seed));
-  isla.add(raices(seed));
-  isla.add(menhires(seed));
-  isla.add(cantos(seed));
-  isla.add(arbolado(seed, entrada));
-  isla.add(matorral(seed, entrada));
-  isla.add(senda(seed, entrada));
-  isla.add(fuenteGrupo(seed));
+  isla.add(espolones(terreno, ISLA_QUILLA, seed));
+  isla.add(raices(terreno, ISLA_QUILLA, seed));
+  // Ni sobre los peldaños ni bajo la cascada.
+  const lejosDe = (th, eje) => Math.abs(Math.atan2(Math.sin(th - eje), Math.cos(th - eje)));
+  isla.add(hiedra(terreno, seed, (th) => terreno.evitar.every((r) => lejosDe(th, r) > 0.14)));
+  const drusas = cristales(terreno, ISLA_QUILLA, seed);
+  isla.add(drusas);
+  const sueltos = fragmentos(ISLA_QUILLA, ISLA_RADIO, seed, terreno, cespedMat);
+  isla.add(sueltos);
+  isla.add(piedras(terreno, seed));
+  isla.add(cantos(terreno, seed));
+  isla.add(arbolado(terreno, seed));
+  isla.add(matorral(terreno, seed));
+  isla.add(senda(terreno, seed));
+  isla.add(jardin(terreno, FUENTE_RADIO, seed));
+  isla.add(fuenteGrupo(terreno, seed));
+  const cauce = acequia(terreno.cauce, seed);
+  isla.add(cauce);
   const agua = aguaMesh();
   isla.add(agua);
 
@@ -1028,7 +1209,7 @@ export function createIslaFlotante({ base = 0, entrada = { x: 0, z: -11 }, seed 
   luz.name = 'fuente-luz';
   isla.add(luz);
 
-  isla.userData.nocturno = { agua, luz, nube: isla.getObjectByName('isla-nube') };
+  isla.userData.nocturno = { agua, luz, nube: isla.getObjectByName('isla-nube'), cauce, drusas, sueltos };
   return isla;
 }
 
@@ -1083,13 +1264,33 @@ export function prenderFuente(isla, noche, dt = 0) {
   u.uTime.value += dt;
   u.uNoche.value = k;
   n.luz.intensity = k * 16;
-  // La nube también. Un cúmulo blanco a plena opacidad sobre un mar nocturno se
-  // lee como un agujero en la pantalla.
-  if (n.nube) {
-    for (const mota of n.nube.children) {
-      if (mota.userData.opacidadDia === undefined) mota.userData.opacidadDia = mota.material.opacity;
-      mota.material.opacity = mota.userData.opacidadDia * (1 - k * 0.55);
-    }
+  for (const m of n.cauce.userData.aguas) {
+    m.material.uniforms.uTime.value += dt;
+    m.material.uniforms.uNoche.value = k;
+  }
+  for (const s of n.cauce.userData.rocio) s.material.opacity = 0.2 * (1 - k * 0.7);
+  n.drusas.material.emissiveIntensity = 0.05 + k * 0.85;
+  mecer(n.sueltos, u.uTime.value, dt);
+  if (n.nube) apagarNube(n.nube, k);
+}
+
+/** Los pedazos sueltos se mecen, cada uno a su compás. */
+export function mecer(sueltos, tiempo, dt) {
+  for (const p of sueltos.children) {
+    const d = p.userData.deriva;
+    p.position.y = d.y + Math.sin(tiempo * d.vel + d.fase) * d.amp;
+    p.rotation.y += dt * d.vel * 0.08;
+  }
+}
+
+/**
+ * La nube también se apaga. Un cúmulo blanco a plena opacidad sobre un mar
+ * nocturno se lee como un agujero en la pantalla.
+ */
+export function apagarNube(nube, k) {
+  for (const mota of nube.children) {
+    if (mota.userData.opacidadDia === undefined) mota.userData.opacidadDia = mota.material.opacity;
+    mota.material.opacity = mota.userData.opacidadDia * (1 - k * 0.55);
   }
 }
 

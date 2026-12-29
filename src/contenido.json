@@ -308,6 +308,13 @@
       "org": "Tote Role — equipo indie",
       "detail": "Diseño de juego y construcción de entornos 3D en Blender, en un equipo de cinco personas.",
       "id": "tote-role-2020"
+    },
+    {
+      "period": "oct. 2026 — actualidad",
+      "role": "Voluntario de karma yoga",
+      "org": "Vanadurga Ashram — San Rafael, Antioquia",
+      "detail": "Cocina, trabajando en equipo, y desde el 29 de diciembre de 2026 también mercadeo.",
+      "id": "vanadurga-ashram-2026"
     }
   ],
   "contacto": {
@@ -400,7 +407,8 @@
         "comfacor-2019",
         "mcdonalds-2021",
         "cad-company-2025",
-        "tote-role-2020"
+        "tote-role-2020",
+        "vanadurga-ashram-2026"
       ]
     },
     {
@@ -430,7 +438,8 @@
         "comfacor-2019",
         "mcdonalds-2021",
         "cad-company-2025",
-        "tote-role-2020"
+        "tote-role-2020",
+        "vanadurga-ashram-2026"
       ]
     }
   ],

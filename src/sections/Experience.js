@@ -17,6 +17,7 @@ import { createLabel } from '../vfx/Label3D.js';
 import { glyphDecal } from '../vfx/Glyphs.js';
 import { createLeyLine } from '../vfx/LeyLines.js';
 import { createIslaFlotante, islaWalkways, ISLA_RADIO } from '../models/IslaFlotante.js';
+import { createIslaTemplo, temploWalkways, TEMPLO_LEJOS, TEMPLO_SUBE } from '../models/IslaTemplo.js';
 import {
   ANCHO as ANCHO_ESCALINATA,
   createEscalinataIsla,
@@ -402,6 +403,22 @@ export class ExperienceShrine extends Shrine {
     this.islaLocal = { x: isla.position.x, z: isla.position.z };
     this.cotaCubierta = cotaCubierta;
 
+    // ---- Y adónde sigue: el puente y el templo ----------------------------
+    //
+    // En la misma recta en la que se llega —enfrente de la escalinata, pasada
+    // la fuente—, con el frente mirando a quien viene.
+    const { terreno } = isla.userData;
+    const rumbo = terreno.rumboEntrada + Math.PI;
+    const templo = createIslaTemplo({ bordeFuente: terreno.borde(rumbo) });
+    templo.position.set(
+      isla.position.x + Math.cos(rumbo) * TEMPLO_LEJOS,
+      cotaCubierta + TEMPLO_SUBE,
+      isla.position.z + Math.sin(rumbo) * TEMPLO_LEJOS
+    );
+    templo.rotation.y = Math.PI / 2 - rumbo;
+    this.group.add(templo);
+    this.templo = templo;
+
     // La cámara enfoca el primer tercio: desde ahí el sendero se ve
     // alejarse y subir, que es lo que cuenta la sección. Enfocando el punto
     // medio, el estrado de arranque se quedaba fuera de cuadro.
@@ -467,9 +484,13 @@ export class ExperienceShrine extends Shrine {
     // grupo, y hay que sumarla a mano o las pasarelas quedan bajo tierra.
     const dy = this.group.position.y;
     const centro = aMundo(this.islaLocal.x, this.islaLocal.z);
+    const { position: p, rotation: r } = this.templo;
+    const temploAMundo = (x, z) =>
+      aMundo(p.x + Math.cos(r.y) * x + Math.sin(r.y) * z, p.z - Math.sin(r.y) * x + Math.cos(r.y) * z);
     return [
       ...escalinataWalkways(this.planEscalinata, aMundo, { dy }),
       ...islaWalkways(centro, this.cotaCubierta + dy),
+      ...temploWalkways(this.templo, temploAMundo, this.templo.position.y + dy),
     ];
   }
 

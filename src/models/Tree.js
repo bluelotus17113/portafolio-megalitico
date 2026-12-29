@@ -250,6 +250,42 @@ export const SPECIES = {
     leafSeed: 337,
     leaves: 260,             // agujas más apretadas: el verde tiene que mandar
   },
+
+  /**
+   * Cerezo en flor, el del jardín del templo. Copa baja y muy tendida, de
+   * varias masas: florece antes de echar hoja, así que todo lo que se ve es
+   * flor. La hoja acicular de cinco radios es, a este tamaño, una flor.
+   */
+  cerezo: {
+    height: [7.5, 9],
+    trunkRadius: 0.40,
+    trunkShare: 0.34,
+    trunkSegments: 7,
+    maxDepth: 3,
+    laterals: [3, 2, 1],
+    forkAtTip: [3, 2, 2],
+    branchAngle: 1.0,
+    lengthFalloff: 0.78,
+    radiusFalloff: 0.52,
+    droop: -0.03,
+    curl: 0.36,
+    firstBranchAt: 0.32,
+    roots: 6,
+    rootLength: 0.16,
+    canopyCards: 520,
+    cardSize: [0.95, 1.55],
+    canopyLift: 0.0,
+    canopyLobes: 4,
+    lobeRadiusRatios: [1.0, 0.8, 0.7, 0.6],
+    lobeAutumnBias: [0],
+    crownSpread: 1.3,
+    tintMode: 'none',
+    autumn: 0,
+    leafTextureAutumn: 0,
+    leafShape: 'needle',
+    leafSeed: 401,
+    leaves: 210,
+  },
 };
 
 const _up = new THREE.Vector3(0, 1, 0);
@@ -769,6 +805,7 @@ const LEAF_TOON = {
   arbusto: { shadow: 0x286245, mid: 0x387c46, light: 0x8dbc5c, texMix: 0.40 },
   helecho: { shadow: 0x2d6a4e, mid: 0x428d52, light: 0x9ecb6a, texMix: 0.38 },
   brezo:   { shadow: 0x365e48, mid: 0x4f8253, light: 0xaebd7d, texMix: 0.80 },
+  cerezo:  { shadow: 0xc07a9f, mid: 0xec9fbb, light: 0xfcd3de, texMix: 0.16 },
 };
 
 /**

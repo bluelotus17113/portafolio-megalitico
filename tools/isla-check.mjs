@@ -167,6 +167,38 @@ const m = await page.evaluate(async () => {
     o.fuente = { agua: +agua.position.y.toFixed(2), cespedEnElCentro: +cotaCentro.toFixed(2) };
   }
 
+  // ── La hierba, el agua y lo que cuelga ─────────────────────────────────
+  //
+  // Lo que se mide es la COSTURA: la hierba se coloca en coordenadas de mundo y
+  // la isla está girada, así que un signo mal puesto la siembra en el aire o
+  // sobre los peldaños, y el agua tiene que bajar siempre hasta el canto.
+  {
+    let hierba = null;
+    ex.scene.traverse((n) => { if (n.name === 'grass-isla') hierba = n; });
+    const T = isla.userData.terreno;
+    isla.updateWorldMatrix(true, false);
+    const inv = isla.matrixWorld.clone().invert();
+    const v = isla.position.clone();
+    let malPuestas = 0;
+    const off = hierba?.geometry.attributes.aOffset;
+    for (let i = 0; off && i < off.count; i++) {
+      v.set(off.getX(i), off.getY(i), off.getZ(i)).applyMatrix4(inv);
+      if (!T.libre(v.x, v.z) || Math.abs(v.y + 0.08 - T.altura(v.x, v.z)) > 0.02) malPuestas++;
+    }
+    let sube = 0;
+    const Q = T.cauce.puntos;
+    for (let i = 1; i < Q.length; i++) if (Q[i].y > Q[i - 1].y + 1e-6) sube++;
+    const fin = Q[Q.length - 1];
+    o.detalle = {
+      briznas: off?.count ?? 0,
+      malPuestas,
+      cauceQueSube: sube,
+      vuela: +(Math.hypot(fin.x, fin.z) - T.borde(Math.atan2(fin.z, fin.x))).toFixed(2),
+      faltan: ['isla-tierra', 'isla-espolones', 'isla-raices', 'isla-hiedra', 'isla-cristales',
+        'isla-fragmentos', 'isla-cascada', 'isla-piedras', 'fuente-corro'].filter((n) => !isla.getObjectByName(n)),
+    };
+  }
+
   // ── La sección, su plan y sus pasarelas ────────────────────────────────
   const ISLA = await import('/src/models/IslaFlotante.js');
   const sec = Object.values(ex.world.shrines || {}).find((s) => s.planEscalinata);
@@ -365,6 +397,19 @@ if (m.error) {
     `agua ${m.fuente.agua} · césped ${m.fuente.cespedEnElCentro}`
   );
   comprobar(m.arbolesEnElClaro === 0, 'Ningún árbol plantado bajo la isla', `${m.arbolesEnElClaro}`);
+
+  const dt = m.detalle;
+  comprobar(dt.faltan.length === 0, 'Están la tierra, los espolones, la hiedra, los cristales y la cascada', dt.faltan.join(', '));
+  comprobar(
+    dt.briznas > 3000 && dt.malPuestas === 0,
+    'La hierba nace del prado: ni en el aire ni sobre losas, agua o peldaños',
+    `${dt.briznas} briznas · ${dt.malPuestas} mal puestas`
+  );
+  comprobar(
+    dt.cauceQueSube === 0 && dt.vuela > 0,
+    'El agua baja siempre y cae por fuera del canto',
+    `${dt.vuela} m de vuelo`
+  );
 
   console.log('\n  la escalinata');
   const e = m.escalinata;

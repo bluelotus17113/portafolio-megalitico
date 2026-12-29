@@ -343,6 +343,30 @@ Con `prefers-reduced-motion` activado, los vuelos de cámara se sustituyen por
 saltos instantáneos. `?instant` en la URL hace lo mismo y desactiva el ajuste
 automático de calidad; lo usa la herramienta de capturas.
 
+### Las dos islas que flotan
+
+El Camino del Viajero no termina en el prado: la escalinata despega y sube a una
+isla suelta con un manantial en el centro (`models/IslaFlotante.js`), y de ahí un
+puente bermellón cruza a otra con un templo zen (`models/IslaTemplo.js`).
+Escalinata, trilito, fuente, puente, portal y templo van en la misma recta: desde
+el último peldaño ya se ve adónde se puede seguir.
+
+Ninguna es terreno. `TerrainField` guarda **una** altura por cada (x, z), y una
+isla flotante es suelo encima de suelo. Son modelos, y lo que se pisa se declara
+aparte como pasarelas. Tres cosas que cuestan caras si no se saben:
+
+- **Todo le pregunta a la misma forma.** `formaIsla()` da el borde y la peña; el
+  prado, las raíces, la hiedra y los cristales la consultan. Con cada pieza
+  usando su propio círculo, las raíces colgaban a un metro de la roca.
+- **La tarima del templo son dieciséis pasarelas estrechas, no una ancha.** El paseo
+  elige el tramo cuya línea pasa más cerca, y el prado es un disco que mide al
+  centro de la isla, que cae casi debajo del templo. Una sola perdería.
+- **Los muros son muchas cajas pequeñas.** Los colisionadores van alineados con
+  los ejes del mundo y el templo está girado: una caja por muro taparía la puerta.
+
+Herramientas: `tools/isla-check.mjs` y `tools/templo-check.mjs`, que hace el
+camino entero —de la escalinata al altar— a pasos de diez centímetros.
+
 ### A pie
 
 Al pulsar *Explorar*, el vuelo de presentación no acaba en el mirador: desciende
@@ -535,7 +559,7 @@ src/
 │   └── World.js         Montaje: explanadas → terreno → santuarios → luces
 ├── models/
 │   ├── Carving.js       Relieve tallado: marco, medallón y ogham en hueco
-│   └── …                Piedra procedural y vegetación (6 especies)
+│   └── …                Piedra procedural y vegetación (7 especies)
 ├── sections/            Un módulo por santuario, todos sobre `Shrine`
 ├── vfx/
 │   ├── toon.js          Sombreado cel: rampas medidas, sombras de nube
@@ -1249,6 +1273,8 @@ node tools/scene-tree.mjs [prof]      # grafo de escena: nodos, nombres, instanc
 node tools/editor-check.mjs           # editor: mover → guardar → recargar → ¿sigue?
 node tools/shoot-editor.mjs           # captura del panel con una pieza elegida
 node tools/walk-check.mjs             # a pie: ¿se sube por la escalinata y no por el talud?
+node tools/isla-check.mjs             # isla flotante: escalinata, prado, fuente y cascada
+node tools/templo-check.mjs           # puente y templo: ¿se llega andando y se entra?
 node tools/ligero-check.mjs           # ligera: ¿de verdad NO se descarga three?
 node tools/shoot-ligero.mjs [carpeta] # ligera: página entera, sección a sección y móvil
 node tools/fondo-check.mjs            # fondo animado: ¿de verdad se nota, sin pasarse?
@@ -1352,7 +1378,7 @@ un shader hay que pasarlo por aquí.
 
 ### Vegetación
 
-Cinco especies procedurales, todas del mismo generador (`src/models/Tree.js`)
+Siete especies procedurales, todas del mismo generador (`src/models/Tree.js`)
 con perfiles distintos:
 
 | Especie | Altura | Dónde crece |
@@ -1363,6 +1389,7 @@ con perfiles distintos:
 | `arbusto` | 1,6–2,8 m | Toda la isla, hasta el borde del acantilado |
 | `brezo` | 0,7–1,25 m | Toda la isla, más tupido en el borde expuesto |
 | `helecho` | 0,9–1,6 m | Solo al pie de los árboles: busca sombra |
+| `cerezo` | 7,5–9 m | En flor, solo en el jardín del templo |
 
 Dos cosas que se aprendieron a base de que salieran mal:
 

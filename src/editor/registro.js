@@ -53,6 +53,8 @@ const EXCLUIDAS = new Set([
   'sky',
   'ocean',
   'grass',
+  'grass-isla',
+  'grass-templo',
   'forest',
   'pedregal',
   // Los calzos del pie de cada menhir: guarnición instanciada, doscientas

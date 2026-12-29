@@ -37,7 +37,8 @@ import { AboutShrine } from '../sections/About.js';
 import { ProjectsShrine } from '../sections/Projects.js';
 import { SkillsShrine } from '../sections/Skills.js';
 import { ExperienceShrine, islaKeepOut, travellerKeepOut } from '../sections/Experience.js';
-import { prenderFuente } from '../models/IslaFlotante.js';
+import { campoIsla, ISLA_RADIO, prenderFuente } from '../models/IslaFlotante.js';
+import { declararCuerpos, prenderTemplo, TEMPLO_RADIO } from '../models/IslaTemplo.js';
 import { ContactShrine } from '../sections/Contact.js';
 import {
   createSouterrain,
@@ -132,7 +133,7 @@ export class World {
       { label: 'Grabando la estela', run: () => this._buildShrine('about') },
       { label: 'Ordenando los monolitos', run: () => this._buildShrine('projects') },
       { label: 'Encendiendo las runas', run: () => this._buildShrine('skills') },
-      { label: 'Abriendo el camino', run: () => this._buildShrine('experience') },
+      { label: 'Abriendo el camino', run: () => this._buildIslaFlotante(this._buildShrine('experience')) },
       { label: 'Prendiendo el altar', run: () => this._buildShrine('contact') },
       { label: 'Abriendo el pasadizo', run: () => this._buildSouterrain() },
       { label: 'Labrando la escalinata', run: () => this._buildStairway() },
@@ -706,6 +707,37 @@ export class World {
     return shrine;
   }
 
+  /**
+   * La hierba de la isla flotante.
+   *
+   * Va aquí y no en el modelo porque la brizna se coloca en coordenadas de
+   * MUNDO y porque comparte con el prado grande el sol y el color de sombra: son
+   * los mismos objetos uniforme, así que la hora los mueve a la vez.
+   */
+  _buildIslaFlotante(shrine) {
+    // La del templo va más corta y más rala: es un jardín, y lo siegan.
+    for (const [nombre, isla, radio, muchas, pocas, talla, seed] of [
+      ['grass-isla', shrine.isla, ISLA_RADIO, 14000, 5500, 0.62, 131],
+      ['grass-templo', shrine.templo, TEMPLO_RADIO, 9000, 3500, 0.42, 137],
+    ]) {
+      const campo = campoIsla(isla);
+      const hierba = createGrass(campo, this.sky.sunDirection, {
+        count: this.quality === 'high' ? muchas : pocas,
+        radius: radio * 1.2,
+        centro: campo.centro,
+        talla,
+        agosta: false,
+        seed,
+      });
+      hierba.name = nombre;
+      for (const u of ['uSunDir', 'uShadowColor']) {
+        hierba.userData.uniforms[u] = this.grass.userData.uniforms[u];
+      }
+      this.scene.add(hierba);
+    }
+    declararCuerpos(shrine.templo);
+  }
+
   /** El pasadizo bajo el cerro. El terreno ya viene perforado de `_buildField`. */
   _buildSouterrain() {
     this.souterrain = createSouterrain(this.field);
@@ -1067,7 +1099,10 @@ export class World {
     if (this.time) {
       // Y el manantial de la isla flotante, por lo mismo que las velas.
       const exp = Object.values(this.shrines || {}).find((sh) => sh?.isla);
-      if (exp) prenderFuente(exp.isla, this.time.value.noche ?? 0, dt);
+      if (exp) {
+        prenderFuente(exp.isla, this.time.value.noche ?? 0, dt);
+        prenderTemplo(exp.templo, this.time.value.noche ?? 0, dt);
+      }
     }
 
     if (this.espiritus) {

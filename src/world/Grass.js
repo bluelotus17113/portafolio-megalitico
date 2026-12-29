@@ -336,12 +336,19 @@ const FLOWERS = [0xf4f1e8, 0xf0b93f, 0xe86fae];
  * @param {Array<{x:number,z:number,radius:number}>} opts.keepOut
  *   Círculos donde NO se siembra. Sin ellos la hierba brota a través de las
  *   losas de los estrados, que están al mismo nivel que el terreno aplanado.
+ * @param {{x:number,z:number}} opts.centro  Centro del disco que se siembra.
+ * @param {number} opts.talla   Multiplica la altura de la brizna.
+ * @param {boolean} opts.agosta Si lo alto y expuesto se seca. En la isla
+ *   flotante no: está a cien metros, pero la riega un manantial.
  */
 export function createGrass(field, sunDirection, {
   count = 42000,
   radius = WORLD.radius * 1.02,
   keepOut = [],
   seed = 13,
+  centro = { x: 0, z: 0 },
+  talla = 1,
+  agosta = true,
 } = {}) {
   const random = makeRandom(seed);
   const noise = new SimplexNoise(seed + 5);
@@ -364,8 +371,8 @@ export function createGrass(field, sunDirection, {
     guard++;
     const r = Math.sqrt(random()) * radius;
     const a = random() * Math.PI * 2;
-    const x = Math.cos(a) * r;
-    const z = Math.sin(a) * r;
+    const x = centro.x + Math.cos(a) * r;
+    const z = centro.z + Math.sin(a) * r;
 
     // Ni sobre el enlosado ni sobre los caminos: una brizna de un metro
     // atraviesa la losa.
@@ -401,7 +408,7 @@ export function createGrass(field, sunDirection, {
     offsets[i * 3 + 1] = y - 0.08;
     offsets[i * 3 + 2] = z;
 
-    const height = (0.30 + Math.pow(random(), 1.7) * 0.72) * (0.75 + density * 0.6);
+    const height = (0.30 + Math.pow(random(), 1.7) * 0.72) * (0.75 + density * 0.6) * talla;
     params[i * 4] = height;
     // Brizna ancha y baja: la de un fondo pintado tiene cuerpo y forma mata.
     // Estrecha y alta se lee como aguja, sobre todo con una densidad de una
@@ -419,7 +426,7 @@ export function createGrass(field, sunDirection, {
     // La cuarta pareja, la agostada, se reserva a lo alto y expuesto.
     const exposure = Math.min(1, Math.max(0, (y - WORLD.plateau + 12) / 46));
     let pair = Math.min(PAIRS.length - 2, Math.floor(region * (PAIRS.length - 1)));
-    if (exposure > 0.62 && random() < (exposure - 0.62) * 2.2) pair = PAIRS.length - 1;
+    if (agosta && exposure > 0.62 && random() < (exposure - 0.62) * 2.2) pair = PAIRS.length - 1;
 
     const jitter = 0.86 + random() * 0.28;
     tmpBase.copy(pairs[pair][0]).multiplyScalar(jitter);
@@ -455,7 +462,7 @@ export function createGrass(field, sunDirection, {
   geometry.setAttribute('aColor', new THREE.InstancedBufferAttribute(colors.subarray(0, placed * 3), 3));
   geometry.setAttribute('aTip', new THREE.InstancedBufferAttribute(tips.subarray(0, placed * 4), 4));
   geometry.setAttribute('aNormal', new THREE.InstancedBufferAttribute(normals.subarray(0, placed * 3), 3));
-  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), radius * 1.4);
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(centro.x, 0, centro.z), radius * 1.4);
 
   const uniforms = THREE.UniformsUtils.merge([
     THREE.UniformsLib.lights,
