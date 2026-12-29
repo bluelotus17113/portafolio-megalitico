@@ -588,7 +588,7 @@ export class Admin {
         </tr>`
           )
           .join('')
-      : `<tr><td colspan="7" class="ad__vacio">Todavía no has apuntado ninguna.</td></tr>`;
+      : `<tr><td colspan="7" class="ad__vacio">${esc(this.avisoCandidaturas ?? 'Todavía no has apuntado ninguna.')}</td></tr>`;
 
     return `
       <section class="ad__grupo">
@@ -619,6 +619,7 @@ export class Admin {
       const res = await fetch(RUTA_CANDIDATURAS);
       const cuerpo = await res.json();
       this.candidaturas = Array.isArray(cuerpo.filas) ? cuerpo.filas : [];
+      this.avisoCandidaturas = cuerpo.error ?? null;
     } catch {
       this.candidaturas = [];
     }

@@ -10,6 +10,10 @@
  * en uno y no en el otro, el que consultes te dará una respuesta y no sabrás
  * cuál es la buena.
  *
+ * Van a un repositorio APARTE y privado (`CANDIDATURAS_REPO`). El del portafolio
+ * es público, y aquí se apunta a qué empresas se ha escrito. Sin esa variable no
+ * se lee ni se guarda nada: el registro se lleva sólo en local.
+ *
  * Se commitean los DOS ficheros —la tabla y el CSV— en la misma operación. Con
  * el CSV a mano, el día que lo abras estará viejo y no lo sabrás.
  */
@@ -78,9 +82,12 @@ function aCSV(filas) {
 export default async function handler(req, res) {
   if (sinPaso(req, res)) return;
 
-  const repo = process.env.GITHUB_REPO;
+  const repo = process.env.CANDIDATURAS_REPO;
+  if (!repo) {
+    return res.status(503).json({ error: 'Las candidaturas se llevan sólo en local: este repositorio es público.' });
+  }
   const rama = process.env.GITHUB_BRANCH || 'main';
-  if (!process.env.GITHUB_TOKEN || !repo) {
+  if (!process.env.GITHUB_TOKEN) {
     return res.status(503).json({ error: 'Falta configurar el acceso al repositorio.' });
   }
 

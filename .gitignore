@@ -1,6 +1,10 @@
 node_modules/
 dist/
 captures/
+
+# Candidaturas y currículos por empresa: llevan teléfono y a quién se ha escrito,
+# y este repositorio es público. Viven sólo en el PC.
+carrera/
 .img2threejs/pbr/
 .img2threejs/crops/
 .img2threejs/render-*.png

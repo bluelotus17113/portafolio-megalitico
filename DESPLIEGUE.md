@@ -101,7 +101,10 @@ sale del molde lo traduce él con `language.output: es`.
 
 ## El registro de candidaturas
 
-Vive en `carrera/candidaturas.md`, en el formato de career-ops. Apúntalo así:
+Vive en `carrera/candidaturas.md`, en el formato de career-ops. La carpeta
+`carrera/` está en `.gitignore` y **sólo existe en tu PC**: el repositorio es
+público y ahí hay teléfono, currículos por empresa y a quién has escrito. Como
+Git no la guarda, haz copia de seguridad aparte. Apúntalo así:
 
 ```
 export CAREER_OPS_TRACKER=/home/vaknadesu/Proyectos/portafolio-megalitico/carrera/candidaturas.md
@@ -118,8 +121,9 @@ escribir un formato que por dentro es un zip de XML. Lleva la marca de orden de
 bytes y la línea `sep=;` porque sin las dos un Excel español abre los acentos
 rotos y mete la fila entera en la primera columna.
 
-Después de editar desde el panel **publicado**, haz `git pull` antes de usar
-career-ops: el panel commitea al repositorio y tu copia local no se entera sola.
+Eso, en local. El panel **publicado** no las lee ni las guarda salvo que en
+Vercel exista `CANDIDATURAS_REPO` apuntando a un repositorio **privado** (y que
+`GITHUB_TOKEN` pueda escribir en él).
 
 Y para cambiar un estado, cuando estés en local, usa su comando y no la tabla a
 mano: valida el estado, bloquea el fichero y apunta la transición en el registro
